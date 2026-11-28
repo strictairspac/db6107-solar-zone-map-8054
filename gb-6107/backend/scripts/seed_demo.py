@@ -2,28 +2,33 @@ import json
 from sqlalchemy import func, select
 from sqlalchemy.dialects.mysql import insert as mysql_insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from migrations.v001_workbench import upgrade
+from migrations import run_all
 from src.config.resources import engine
 from src.config.settings import DEMO_PASSWORD
 from src.constants.roles import Role
+from src.domain.claim_fixtures import WARRANTY_FIXTURES
 from src.domain.scenario import FIXTURES
 from src.models.cases import cases
 from src.models.users import users
+from src.models.warranty import warranty_batches
 from src.utils.passwords import hash_password
 
 
 def insert_new(db, table, key, values):
-    if db.dialect.name == "postgresql":
+    dialect = db.dialect.name
+    if dialect == "postgresql":
         stmt = pg_insert(table).values(**values).on_conflict_do_nothing(index_elements=[key])
+    elif dialect == "sqlite":
+        stmt = sqlite_insert(table).values(**values).on_conflict_do_nothing(index_elements=[key])
     else:
         stmt = mysql_insert(table).values(**values).on_duplicate_key_update(**{key: table.c[key]})
     db.execute(stmt)
 
 
 def setup_schema():
-    with engine.begin() as db:
-        upgrade(db)
+    run_all(engine)
 
 
 def seed():
@@ -36,7 +41,10 @@ def seed():
                 })
         for fixture in FIXTURES:
             insert_new(db, cases, "code", {**fixture, "created_by": "seed"})
-        return {table.name: db.scalar(select(func.count()).select_from(table)) for table in (users, cases)}
+        for fixture in WARRANTY_FIXTURES:
+            insert_new(db, warranty_batches, "batch_code", {**fixture, "created_by": "seed"})
+        return {table.name: db.scalar(select(func.count()).select_from(table))
+                for table in (users, cases, warranty_batches)}
 
 
 if __name__ == "__main__":

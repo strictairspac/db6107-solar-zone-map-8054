@@ -1,6 +1,6 @@
 # 炙川光伏·闪测页段出货复核
 
-用页段瓦数范围和空值位图抽检待出货序号，交班时说明跳过哪些数据页。
+用页段瓦数范围和空值位图抽检待出货序号，交班时说明跳过哪些数据页；复测班按离指定瓦数从近到远领板，逐屏确认并给出裁剪回执。
 
 ## 业务流程
 
@@ -8,8 +8,31 @@
 2. 试板质保批
 3. 谓词试跑
 4. 裁剪回执
+5. 复测领板
 
 精确整数瓦数列、Zone Map 极值和空值位图裁剪，结果与逐行基线核对。
+
+## 复测领板规则
+
+复测班在「复测领板」模块按指定目标瓦数领板，规则与实现如下：
+
+- **距离排序**：仅非缺测板参与（`power_cw` 为空的缺测板在建快照时剔除），按 `|板件瓦数 − 目标瓦数|` 从近到远；距离相同先按质保批编号、再按批内原始行序排列。
+- **快照冻结**：开单时把当时已入库的全部质保批冻结进名单快照。新批照常入库，但不影响任何已经开出的名单；新名单才会包含新批。
+- **按屏取板与页段裁剪**：名单按入库物理顺序切成每页 4 条的列页，每页保留最小/最大厘瓦（Zone Map）。每屏按指定件数取板；仅凭页段极值就能判定进不了本屏的瓦数页先不读，回执区分本屏「实际读过的页」「其中首次读页」与「Zone Map 跳过页」。
+- **中断恢复**：翻页中断后重新开屏，未确认的一屏原样返回（同一条屏记录、同一份板件与读页），不重新物化。
+- **并发确认**：两个窗口同时确认同一屏时，名单行锁加条件更新保证只往后推进一次；重复确认幂等返回已确认屏。
+- **回执**：每屏回执列出本屏板号、所属质保批、瓦数、距目标瓦数、所在页以及实际读过的页。
+
+### 复测领板接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET/POST | `/warranty-batches` | 质保批入库（编号唯一；记录含 `serial`、`power_cw`，`null` 为缺测） |
+| GET/POST | `/claim-lists` | 名单列表 / 开单（`target_cw` 目标厘瓦、`screen_size` 每屏 1–256 件） |
+| GET | `/claim-lists/{id}` | 名单详情，含待确认的当前屏 |
+| POST | `/claim-lists/{id}/screens` | 开屏：有未确认屏则原样返回，否则物化下一屏 |
+| POST | `/claim-lists/{id}/screens/confirm` | 确认当前屏并推进（带 `expected_screen_no`，幂等） |
+| GET | `/claim-lists/{id}/screens` | 名单下全部屏（含每屏回执） |
 
 炙川光伏的 10 人闪测质保与出货验收班每天按仪器日志追查试板序号。全表筛选耗时，缺测和零实际读数容易被混淆，出货抽检无法说明跳过了哪些页。上游是 D3 闪测仪的批次读数，下游是出货复核员与复测班。
 
@@ -52,12 +75,12 @@ docker compose up -d --build --wait
 
 从 `backend/src/domain/scenario.py` 修改业务入口和演示口径，运行 `docker compose up -d --build --wait` 查看变更。数据库表结构在 `backend/src/models` 和 `backend/migrations`，输入模型在 `backend/src/schemas`。业务页和请求接口在 `frontend/src/pages`、`frontend/src/api`。资料、执行、复核三个工作流实体各有独立表和 API；场景输入及结果保留在所属资料和批次中。
 
-角色枚举在 `backend/src/constants/roles.py`、`frontend/src/constants/roles.js`，用于服务端访问控制、账号初始化、前端导航与签署。批次状态在 `backend/src/constants/job_state.py`、`frontend/src/constants/states.js`，用于队列、状态 API、状态标记与轮询。登记、提交、完成和签署事件写入审计表。
+角色枚举在 `backend/src/constants/roles.py`、`frontend/src/constants/roles.js`，用于服务端访问控制、账号初始化、前端导航与签署。批次状态在 `backend/src/constants/job_state.py`、`frontend/src/constants/states.js`，用于队列、状态 API、状态标记与轮询。复测领板的名单/屏状态在 `backend/src/constants/claim_state.py`。登记、提交、完成、签署以及质保批入库、开单、开屏、确认事件写入审计表。
 
 `COMPOSE_PROJECT_NAME` 设置栈名，`FRONTEND_PORT`、`BACKEND_PORT`、`DB_PORT` 设置端口。通过 `DB_PASSWORD`、`JWT_SECRET`、`DEMO_PASSWORD` 配置本地凭据。设置 `SEED_DEMO=false` 可关闭演示数据载入，此时数据库初始没有演示账号。数据库密码调整后，已有数据卷需在数据库内同步修改用户密码。
 
 ## 验收范围
 
-使用等条数的内存列页段和单个闪测谓词。报告记录读取数和跳过数。 当前界面用 JSON 编辑业务资料，以 JSON 下载证据。过程和截图保存在批次的 [验收记录](../../test-artifacts/gb-6107/TESTING.md)。
+使用等条数的内存列页段和单个闪测谓词。报告记录读取数和跳过数。 当前界面用 JSON 编辑业务资料，以 JSON 下载证据。复测领板使用等条数（每页 4 条）的内存列页与 Zone Map 极值做屏内裁剪，缺测不参与；后端在 `backend/tests` 提供领域与服务层测试（`python -m unittest discover -s tests`），覆盖距离/同距排序、缺测剔除、快照冻结、页段剪枝、中断恢复、幂等双确认与整单领完。过程和截图保存在批次的 [验收记录](../../test-artifacts/gb-6107/TESTING.md)。
 
 [MIT License](LICENSE)
